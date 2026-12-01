@@ -7,11 +7,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ntl_diagnostic.config import ConfigError
-from ntl_diagnostic.results import Check
-
-from .config import BackupSettings, password
+from .config import BackupSettings, ConfigError, password
 from .integrity import is_dump_complete, sha256_file, write_checksum, write_metadata
+from .results import Check
 
 SERVICE = "sauvegarde-sql"
 # --single-transaction : instantané cohérent InnoDB sans verrouiller les tables (le WMS reste disponible).

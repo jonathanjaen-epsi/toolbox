@@ -1,11 +1,77 @@
 """Configuration du module de sauvegarde : section "backup" du JSON, surchargeable par NTL_BACKUP_*."""
+import ipaddress
+import json
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ntl_diagnostic.config import ConfigError, existing_file, host, load_config, port, section, text, timeout
+
+class ConfigError(ValueError):
+    pass
+
+
+def load_config(path: str) -> dict[str, Any]:
+    try:
+        with open(path, encoding="utf-8") as file:
+            data = json.load(file)
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"Configuration illisible : {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError("La configuration doit être un objet JSON")
+    return data
+
+
+def section(config: dict[str, Any], name: str) -> dict[str, Any]:
+    value = config.get(name)
+    if not isinstance(value, dict):
+        raise ConfigError(f"Section {name} absente ou invalide")
+    return value
+
+
+def text(data: dict[str, Any], name: str) -> str:
+    value = data.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"Paramètre {name} absent ou invalide")
+    return value.strip()
+
+
+def host(data: dict[str, Any], name: str = "host") -> str:
+    value = text(data, name)
+    try:
+        ipaddress.ip_address(value)
+        return value
+    except ValueError:
+        pass
+    if len(value) > 253 or not all(
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
+        for part in value.rstrip(".").split(".")
+    ):
+        raise ConfigError(f"Nom d'hôte {name} invalide")
+    return value
+
+
+def port(data: dict[str, Any], default: int) -> int:
+    value = data.get("port", default)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        raise ConfigError("Port invalide : entier entre 1 et 65535 attendu")
+    return value
+
+
+def timeout(config: dict[str, Any]) -> float:
+    value = config.get("timeout", 5)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 60:
+        raise ConfigError("timeout doit être compris entre 0 et 60 secondes")
+    return float(value)
+
+
+def existing_file(data: dict[str, Any], name: str) -> str:
+    path = text(data, name)
+    if not Path(path).is_file():
+        raise ConfigError(f"Fichier {name} introuvable ou inaccessible")
+    return path
+
 
 ENV_PREFIX = "NTL_BACKUP_"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_$]{1,64}")

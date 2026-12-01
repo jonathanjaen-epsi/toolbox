@@ -2,14 +2,15 @@ import csv
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from ntl_diagnostic.config import ConfigError
 from ntl_backup import dump, export_csv, integrity
-from ntl_backup.config import BackupSettings, settings_from_config
+from ntl_backup.config import BackupSettings, ConfigError, settings_from_config
+from ntl_backup.results import report
 
 PASSWORD_ENV = "NTL_TEST_BACKUP_PASSWORD"
 BASE_CONFIG = {
@@ -223,6 +224,21 @@ class ExportTests(unittest.TestCase):
             check = self.export(directory, "entrepots", connection)
             self.assertEqual(check.status, "CRITICAL")
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+
+class IndependenceTests(unittest.TestCase):
+    def test_report_priority_and_exit_code(self):
+        from ntl_backup.results import Check
+        payload = report([Check("a", "s", "OK", "ok"), Check("b", "s", "WARNING", "w")])
+        self.assertEqual((payload["status"], payload["exit_code"], payload["module"]), ("WARNING", 1, "backup"))
+
+    def test_module_imports_without_other_modules(self):
+        code = (
+            "import sys; sys.modules['ntl_diagnostic'] = None\n"
+            "import ntl_backup.cli, ntl_backup.dump, ntl_backup.export_csv, ntl_backup.integrity\n"
+        )
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

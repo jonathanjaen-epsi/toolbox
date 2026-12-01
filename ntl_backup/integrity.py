@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from ntl_diagnostic.results import Check
+from .results import Check
 
 CHUNK_SIZE = 1024 * 1024
 DUMP_MARKER = b"-- Dump completed"

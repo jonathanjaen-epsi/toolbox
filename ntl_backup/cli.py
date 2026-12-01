@@ -7,13 +7,11 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ntl_diagnostic.config import ConfigError
-from ntl_diagnostic.results import Check, report
-
-from .config import BackupSettings, load_settings
+from .config import BackupSettings, ConfigError, load_settings
 from .dump import run_dump
 from .export_csv import export_table, list_tables
 from .integrity import checksum_path, verify_file, write_json
+from .results import Check, report
 
 ARTIFACT_SUFFIXES = (".sql", ".csv")
 

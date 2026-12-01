@@ -8,11 +8,9 @@ from typing import Any
 
 import mysql.connector
 
-from ntl_diagnostic.config import ConfigError
-from ntl_diagnostic.results import Check
-
-from .config import BackupSettings, password
+from .config import BackupSettings, ConfigError, password
 from .integrity import sha256_file, write_checksum, write_metadata
+from .results import Check
 
 SERVICE = "export-csv"
 BATCH_SIZE = 1000
