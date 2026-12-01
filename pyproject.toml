@@ -18,6 +18,7 @@ dependencies = [
 
 [project.scripts]
 ntl-diagnostic = "ntl_diagnostic.cli:main"
+ntl-backup = "ntl_backup.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["ntl_diagnostic*"]
+include = ["ntl_diagnostic*", "ntl_backup*"]

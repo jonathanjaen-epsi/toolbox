@@ -1,0 +1,146 @@
+"""Configuration du module de sauvegarde : section "backup" du JSON, surchargeable par NTL_BACKUP_*."""
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ntl_diagnostic.config import ConfigError, existing_file, host, load_config, port, section, text, timeout
+
+ENV_PREFIX = "NTL_BACKUP_"
+_IDENTIFIER = re.compile(r"[A-Za-z0-9_$]{1,64}")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_TRUE = {"1", "true", "yes", "oui", "on"}
+_FALSE = {"0", "false", "no", "non", "off"}
+
+# Paramètres surchargeables : NTL_BACKUP_<CLÉ EN MAJUSCULES>, par exemple NTL_BACKUP_HOST.
+_OVERRIDES = {
+    "host": str,
+    "port": int,
+    "user": str,
+    "password_env": str,
+    "database": str,
+    "output_dir": str,
+    "mysqldump": str,
+    "tls": bool,
+    "allow_insecure": bool,
+    "ca_file": str,
+    "dump_timeout": float,
+    "csv_delimiter": str,
+}
+
+
+@dataclass
+class BackupSettings:
+    host: str
+    port: int
+    user: str
+    password_env: str
+    database: str
+    output_dir: Path
+    mysqldump: str = "mysqldump"
+    tls: bool = False
+    ca_file: str | None = None
+    timeout: float = 5.0
+    dump_timeout: float = 3600.0
+    csv_delimiter: str = ";"
+
+    @property
+    def target(self) -> str:
+        return f"{self.user}@{self.host}:{self.port}/{self.database}"
+
+
+def _convert(name: str, raw: str, kind: type) -> Any:
+    if kind is bool:
+        value = raw.strip().lower()
+        if value in _TRUE:
+            return True
+        if value in _FALSE:
+            return False
+        raise ConfigError(f"Variable {name} : booléen attendu (true/false)")
+    if kind in (int, float):
+        try:
+            return kind(raw)
+        except ValueError:
+            raise ConfigError(f"Variable {name} : nombre attendu") from None
+    return raw
+
+
+def apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
+    result = dict(data)
+    for key, kind in _OVERRIDES.items():
+        name = ENV_PREFIX + key.upper()
+        raw = os.environ.get(name)
+        if raw:
+            result[key] = _convert(name, raw, kind)
+    return result
+
+
+def _flag(data: dict[str, Any], name: str) -> bool:
+    value = data.get(name, False)
+    if not isinstance(value, bool):
+        raise ConfigError(f"Paramètre {name} : booléen attendu")
+    return value
+
+
+def _non_empty(data: dict[str, Any], name: str, default: str) -> str:
+    value = data.get(name, default)
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"Paramètre {name} absent ou invalide")
+    return value.strip()
+
+
+def _duration(data: dict[str, Any], name: str, default: float, maximum: float) -> float:
+    value = data.get(name, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= maximum:
+        raise ConfigError(f"Paramètre {name} doit être compris entre 0 et {maximum:g} secondes")
+    return float(value)
+
+
+def settings_from_config(config: dict[str, Any]) -> BackupSettings:
+    data = apply_env_overrides(section(config, "backup"))
+
+    database = text(data, "database")
+    if not _IDENTIFIER.fullmatch(database):
+        raise ConfigError("Nom de base invalide (lettres, chiffres, _ et $ uniquement)")
+
+    password_env = text(data, "password_env")
+    if not _ENV_NAME.fullmatch(password_env):
+        raise ConfigError("Nom de variable d'environnement invalide")
+
+    tls = _flag(data, "tls")
+    ca_file = None
+    if tls:
+        ca_file = existing_file(data, "ca_file")
+    elif not _flag(data, "allow_insecure"):
+        raise ConfigError('TLS non vérifié : définir explicitement "allow_insecure": true (laboratoire ou hôte local)')
+
+    delimiter = data.get("csv_delimiter", ";")
+    if not isinstance(delimiter, str) or len(delimiter) != 1:
+        raise ConfigError("csv_delimiter : un seul caractère attendu")
+
+    return BackupSettings(
+        host=host(data),
+        port=port(data, 3306),
+        user=text(data, "user"),
+        password_env=password_env,
+        database=database,
+        output_dir=Path(_non_empty(data, "output_dir", "backups")),
+        mysqldump=_non_empty(data, "mysqldump", "mysqldump"),
+        tls=tls,
+        ca_file=ca_file,
+        timeout=timeout(config),
+        dump_timeout=_duration(data, "dump_timeout", 3600, 86400),
+        csv_delimiter=delimiter,
+    )
+
+
+def load_settings(path: str) -> BackupSettings:
+    return settings_from_config(load_config(path))
+
+
+def password(settings: BackupSettings) -> str:
+    value = os.environ.get(settings.password_env)
+    if not value:
+        raise ConfigError(f"Variable d'environnement {settings.password_env} absente ou vide")
+    return value

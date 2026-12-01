@@ -32,5 +32,18 @@
     "user": "diagnostic",
     "key_file": "/home/clienttoolbox/.ssh/id_ed25519",
     "known_hosts": "/home/clienttoolbox/.ssh/known_hosts"
+  },
+  "backup": {
+    "host": "localhost",
+    "port": 3306,
+    "user": "ntl_backup",
+    "password_env": "NTL_BACKUP_PASSWORD",
+    "database": "wms_test",
+    "output_dir": "backups",
+    "mysqldump": "mysqldump",
+    "dump_timeout": 3600,
+    "csv_delimiter": ";",
+    "tls": false,
+    "allow_insecure": true
   }
 }
