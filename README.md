@@ -24,6 +24,7 @@ Copier `config.example.json` vers `config.json` et remplacer les noms, adresses 
 - `mysql` : hôte, port, utilisateur, nom de variable d'environnement contenant le mot de passe, `tls` et chemin de l'autorité de certification si TLS est activé. Le certificat et le nom du serveur sont vérifiés. Pour un laboratoire sans TLS uniquement, définir explicitement `"tls": false, "allow_insecure": true`.
 - `windows` : hôte, port WinRM HTTPS, utilisateur, variable contenant le mot de passe, autorité de certification et transport `ntlm` ou `basic`. Le certificat et le nom du serveur sont vérifiés. Le transport `basic` n'est disponible qu'au-dessus d'HTTPS.
 - `linux` : hôte, port SSH, utilisateur, fichier de clé privée et fichier `known_hosts`. La clé d'hôte doit déjà y être présente et approuvée. La clé privée doit être utilisable sans phrase secrète ; l'agent SSH n'est pas utilisé.
+- `zabbix` : configuration optionnelle pour l'intégration Zabbix (voir section Zabbix ci-dessous).
 
 Ne pas mettre de mots de passe dans le JSON. Pour le mode non interactif, fournir les secrets par des variables d'environnement :
 
@@ -73,6 +74,134 @@ Les options générales précèdent la commande. `--format json` écrit le rappo
 | UNKNOWN | 3 | Configuration absente/invalide ou contrôle indéterminé |
 
 Le global poursuit les autres contrôles en cas d'échec. La priorité d'agrégation est **CRITICAL > UNKNOWN > WARNING > OK** ; aucun score numérique n'est calculé. `ping` peut être bloqué par un pare-feu même si d'autres services fonctionnent : l'échec ICMP est indiqué séparément et reste CRITICAL.
+
+## Sorties de diagnostic
+
+Conformément à la MSPR, les diagnostics produisent trois formes de sortie :
+
+### 1. Sortie console
+
+Destinée à l'administrateur en mode interactif ou lors d'appels directs. Format lisible et structuré :
+
+**Mode texte (défaut)** — Une seule ligne compatible avec les outils de supervision :
+```
+CRITICAL - CRITICAL active_directory (dc01.example.test): Connexion LDAPS impossible; OK dns (...): Résolution OK
+```
+
+**Mode JSON** — Rapport structuré avec détails complets sur la sortie standard :
+```json
+{
+  "timestamp": "2025-01-15T10:30:45.123456+00:00",
+  "status": "CRITICAL",
+  "exit_code": 2,
+  "checks": [
+    {
+      "target": "dc01.example.test",
+      "service": "active_directory",
+      "status": "CRITICAL",
+      "message": "Connexion LDAPS impossible",
+      "details": {...},
+      "timestamp": "2025-01-15T10:30:45.123456+00:00"
+    }
+  ]
+}
+```
+
+### 2. Rapport JSON horodaté
+
+Pour l'interopérabilité et l'archivage. Généré automatiquement lors d'un diagnostic `global` depuis le menu, ou explicitement avec l'option `--report` :
+
+```bash
+.venv/bin/ntl-diagnostic --config config.json --report rapport.json global
+```
+
+Le fichier est écrit de manière atomique (écriture dans un fichier temporaire puis remplacement) pour éviter les corruptions. Inclut un horodatage UTC, le statut global, le code de sortie et les détails de tous les contrôles.
+
+### 3. Code retour standardisé
+
+Utilisable par les scripts de supervision et intégrations externes :
+
+- **0 (OK)** : Tous les contrôles réussis
+- **1 (WARNING)** : Avertissements détectés
+- **2 (CRITICAL)** : Défaillance critique (cible inaccessible, service arrêté, etc.)
+- **3 (UNKNOWN)** : Erreur de configuration ou diagnostic indéterminé
+
+Exemple d'utilisation dans un script :
+```bash
+.venv/bin/ntl-diagnostic --config config.json global
+exit_code=$?
+case $exit_code in
+  0) echo "OK" ;;
+  1) echo "WARNING" ;;
+  2) echo "CRITICAL" ;;
+  3) echo "UNKNOWN" ;;
+esac
+```
+
+## Intégration Zabbix
+
+Les résultats de diagnostic peuvent être transmis automatiquement au serveur Zabbix pour une centralisation de la supervision.
+
+### Configuration
+
+Ajouter une section `zabbix` dans `config.json` :
+
+```json
+{
+  "zabbix": {
+    "enabled": true,
+    "server": "192.0.2.100",
+    "port": 10051,
+    "hostname": "ntl-toolbox",
+    "timeout": 5,
+    "verbose": false
+  }
+}
+```
+
+**Paramètres :**
+- `enabled` : Activer/désactiver l'envoi à Zabbix (défaut : `false`)
+- `server` : Adresse IP ou nom de l'hôte du serveur Zabbix
+- `port` : Port de communication Zabbix (défaut : `10051`)
+- `hostname` : Nom d'hôte Zabbix pour identifier les items (défaut : premier `check.target`)
+- `timeout` : Délai d'expiration de la communication en secondes (défaut : `5`)
+- `verbose` : Afficher les détails d'envoi dans la console (défaut : `false`)
+
+### Fonctionnement
+
+Chaque diagnostic génère des items Zabbix au format :
+- **Clé** : `diagnostic.<service>` (ex. `diagnostic.active_directory`, `diagnostic.mysql`)
+- **Valeur** : JSON structuré contenant statut, message, horodatage et détails
+
+Exemple de valeur transmise :
+```json
+{
+  "status": "OK",
+  "message": "Connexion réussie",
+  "timestamp": "2025-01-15T10:30:45.123456+00:00",
+  "details": {
+    "version": "Windows Server 2019",
+    "uptime_seconds": 2592000
+  }
+}
+```
+
+### Désactiver l'envoi Zabbix
+
+Par défaut, Zabbix est désactivé dans la configuration. Pour désactiver temporairement lors d'un appel CLI :
+
+```bash
+.venv/bin/ntl-diagnostic --config config.json --no-zabbix global
+```
+
+### Prérequis
+
+- **zabbix_sender** doit être installé sur la machine (`/usr/bin/zabbix_sender`). Sur Debian/Ubuntu :
+  ```bash
+  apt-get install zabbix-sender
+  ```
+- Le serveur Zabbix doit être accessible réseau sur le port configuré
+- Les hosts et items doivent être déclarés dans Zabbix (l'outil n'effectue pas d'auto-provisioning)
 
 ## Contrôles et prérequis distants
 

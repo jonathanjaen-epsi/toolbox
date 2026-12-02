@@ -12,6 +12,7 @@ from .checks import CHECKS
 from .config import ConfigError, load_config
 from .network import ping, tcp
 from .results import Check, report
+from .zabbix import send_checks_to_zabbix
 
 
 class Parser(argparse.ArgumentParser):
@@ -25,6 +26,7 @@ def make_parser() -> Parser:
     parser.add_argument("--config", default="config.json", help="fichier JSON de configuration")
     parser.add_argument("--format", choices=("text", "json"), default="text", help="format de sortie")
     parser.add_argument("--report", help="écrire aussi le rapport JSON à ce chemin")
+    parser.add_argument("--no-zabbix", action="store_true", help="ne pas envoyer à Zabbix")
     commands = parser.add_subparsers(dest="command")
     for name in ("global", "ad", "dns", "mysql", "windows", "linux"):
         commands.add_parser(name, help=f"diagnostic {name}")
@@ -89,7 +91,7 @@ def write_report(path: str, payload: dict) -> None:
 
 
 def emit(checks: list[Check], config: dict, output_format: str, destination: str | None,
-         announce_report: bool = False) -> int:
+         announce_report: bool = False, send_zabbix: bool = True) -> int:
     mask_secrets(checks, config)
     payload = report(checks)
     if destination:
@@ -106,6 +108,10 @@ def emit(checks: list[Check], config: dict, output_format: str, destination: str
     else:
         items = [f"{c.status} {c.service} ({c.target}): {c.message}" for c in checks]
         print(f"{payload['status']} - " + "; ".join(items).replace("\n", " ").replace("\r", " "))
+    
+    if send_zabbix and config:
+        send_checks_to_zabbix(checks, config)
+    
     return payload["exit_code"]
 
 
@@ -182,14 +188,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in ("ping", "tcp"):
         if not 0 < args.timeout <= 60:
             return emit([Check("-", args.command, "UNKNOWN", "timeout doit être compris entre 0 et 60 secondes")],
-                        {}, args.format, args.report)
+                        {}, args.format, args.report, send_zabbix=False)
         check = ping(args.target, args.timeout) if args.command == "ping" else tcp(args.target, args.port, args.timeout)
-        return emit([check], {}, args.format, args.report)
+        return emit([check], {}, args.format, args.report, send_zabbix=False)
     try:
         config = load_config(args.config)
     except ConfigError as exc:
-        return emit([Check("-", "configuration", "UNKNOWN", str(exc))], {}, args.format, args.report)
-    return emit(run(args.command, config), config, args.format, args.report)
+        return emit([Check("-", "configuration", "UNKNOWN", str(exc))], {}, args.format, args.report, send_zabbix=False)
+    send_zabbix = not args.no_zabbix
+    return emit(run(args.command, config), config, args.format, args.report, send_zabbix=send_zabbix)
 
 
 if __name__ == "__main__":
