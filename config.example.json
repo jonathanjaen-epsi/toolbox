@@ -40,7 +40,6 @@
     "password_env": "NTL_BACKUP_PASSWORD",
     "database": "wms_test",
     "output_dir": "backups",
-    "mysqldump": "mysqldump",
     "dump_timeout": 3600,
     "csv_delimiter": ";",
     "tls": false,

@@ -1,12 +1,17 @@
 import csv
+import itertools
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
+
+import mysql.connector
 
 from ntl_backup import dump, export_csv, integrity
 from ntl_backup.config import BackupSettings, ConfigError, settings_from_config
@@ -87,55 +92,195 @@ class IntegrityTests(unittest.TestCase):
             self.assertEqual(integrity.verify_file(path).status, "CRITICAL")
 
 
-class DumpTests(unittest.TestCase):
-    def fake_run(self, content, returncode=0, stderr=""):
-        def run(command, **kwargs):
-            options = dict(arg.split("=", 1) for arg in command if arg.startswith("--") and "=" in arg)
-            self.defaults_path = Path(options["--defaults-extra-file"])
-            self.defaults_content = self.defaults_path.read_text(encoding="utf-8")
-            self.command = command
-            Path(options["--result-file"]).write_text(content, encoding="utf-8")
-            return subprocess.CompletedProcess(command, returncode, "", stderr)
-        return run
+def table_of(query):
+    return query.rsplit("FROM ", 1)[1].strip("`")
 
-    def run_dump(self, directory, content, returncode=0, password='pa"ss\\word'):
-        with mock.patch.dict(os.environ, {PASSWORD_ENV: password}), \
-                mock.patch.object(dump.shutil, "which", return_value="/usr/bin/mysqldump"), \
-                mock.patch.object(dump.subprocess, "run", side_effect=self.fake_run(content, returncode)):
-            return dump.run_dump(make_settings(directory))
+
+class FakeDumpCursor:
+    """Simule les réponses de MySQL aux requêtes du dump."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.rows = []
+        self.description = None
+
+    def execute(self, query, params=None):
+        db = self.connection
+        db.queries.append(query)
+        self.rows, self.description = [], None
+        if query in db.failures:
+            raise mysql.connector.Error(db.failures[query])
+        if query.startswith("SET"):
+            return
+        if query == "SELECT VERSION()":
+            self.rows = [("8.4.13",)]
+        elif query.startswith("SELECT COUNT(*)"):
+            table = table_of(query)
+            self.rows = [(db.counts.get(table, len(db.data[table])),)]
+        elif "information_schema.tables" in query:
+            self.rows = [(name,) for name in db.data]
+        elif "information_schema.columns" in query:
+            self.rows = db.columns[params[1]]
+        elif "information_schema.views" in query:
+            self.rows = [("v_stock",)]
+        elif "information_schema.routines" in query:
+            self.rows = [("maj_stock", "PROCEDURE")]
+        elif "information_schema.triggers" in query:
+            self.rows = [("trg_stock",)]
+        elif "information_schema" in query:          # view_table_usage, events
+            self.rows = []
+        elif query.startswith("SELECT `"):
+            self.rows = list(db.data[table_of(query)])
+        elif query.startswith("SHOW CREATE TABLE"):
+            name = query.split()[-1].strip("`")
+            self.description = [("Table",), ("Create Table",)]
+            self.rows = [(name, f"CREATE TABLE `{name}` (\n  `id` int NOT NULL\n)")]
+        elif query.startswith("SHOW CREATE VIEW"):
+            self.description = [("View",), ("Create View",)]
+            self.rows = [("v_stock", "CREATE VIEW `v_stock` AS select 1 AS `x`")]
+        elif query.startswith("SHOW CREATE PROCEDURE"):
+            self.description = [("Procedure",), ("sql_mode",), ("Create Procedure",)]
+            self.rows = [("maj_stock", "STRICT_TRANS_TABLES", "CREATE PROCEDURE `maj_stock`() BEGIN SELECT 1; END")]
+        elif query.startswith("SHOW CREATE TRIGGER"):
+            self.description = [("Trigger",), ("sql_mode",), ("SQL Original Statement",)]
+            self.rows = [("trg_stock", "", "CREATE TRIGGER `trg_stock` BEFORE INSERT ON `stocks` "
+                                           "FOR EACH ROW SET NEW.id = NEW.id")]
+        else:
+            raise AssertionError(f"Requête inattendue : {query}")
+
+    def fetchall(self):
+        rows, self.rows = self.rows, []
+        return rows
+
+    def fetchmany(self, size):
+        rows, self.rows = self.rows[:size], self.rows[size:]
+        return rows
+
+    def close(self):
+        pass
+
+
+class FakeDumpConnection:
+    def __init__(self):
+        self.data = {
+            "entrepots": [(1, "WH1", b"\x01"), (2, "L'Isle", None)],
+            "stocks": [(1, Decimal("12.50"), datetime(2026, 12, 2, 10, 15))],
+        }
+        self.columns = {
+            "entrepots": [("id", ""), ("code", ""), ("data", ""), ("total", "STORED GENERATED")],
+            "stocks": [("id", ""), ("quantite", ""), ("maj", "DEFAULT_GENERATED on update CURRENT_TIMESTAMP")],
+        }
+        self.counts = {}
+        self.failures = {}
+        self.queries = []
+        self.transaction = None
+        self.closed = False
+
+    def cursor(self):
+        return FakeDumpCursor(self)
+
+    def start_transaction(self, **options):
+        self.transaction = options
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+class DumpTests(unittest.TestCase):
+    SECRET = "s3cret!"
+
+    def run_dump(self, directory, connection, **changes):
+        with mock.patch.dict(os.environ, {PASSWORD_ENV: self.SECRET}), \
+                mock.patch.object(dump, "connect", return_value=connection):
+            return dump.run_dump(make_settings(directory, **changes))
+
+    def test_sql_literals(self):
+        cases = [
+            (None, "NULL"), (True, "1"), (42, "42"), (Decimal("12.50"), "12.50"),
+            ("l'a\\b\n", "'l\\'a\\\\b\\n'"), (b"\x01\xff", "X'01ff'"),
+            (datetime(2026, 12, 2, 10, 15), "'2026-12-02 10:15:00'"), (date(2026, 12, 2), "'2026-12-02'"),
+            (timedelta(days=1, hours=2), "'26:00:00'"), (timedelta(seconds=-90), "'-00:01:30'"),
+            ({"b", "a"}, "'a,b'"),
+        ]
+        for value, expected in cases:
+            with self.subTest(value=value):
+                self.assertEqual(dump.sql_literal(value), expected)
+
+    def test_views_are_ordered_by_dependency(self):
+        self.assertEqual(dump.order_views(["a", "b"], {"a": {"b"}}), ["b", "a"])
 
     def test_successful_dump(self):
+        connection = FakeDumpConnection()
         with tempfile.TemporaryDirectory() as directory:
-            check = self.run_dump(directory, "-- MySQL dump\n-- Dump completed on 2026-12-01\n")
-            self.assertEqual(check.status, "OK")
+            check = self.run_dump(directory, connection)
+            self.assertEqual(check.status, "OK", check.message)
             final = Path(check.details["file"])
-            self.assertTrue(final.is_file())
+            content = final.read_text(encoding="utf-8")
             self.assertEqual(integrity.verify_file(final).status, "OK")
-            self.assertTrue(integrity.metadata_path(final).is_file())
             self.assertEqual(list(Path(directory).glob("*.partial")), [])
-            self.assertIn("--single-transaction", self.command)
-            self.assertIn('password="pa\\"ss\\\\word"', self.defaults_content)
-            self.assertFalse(self.defaults_path.exists())
-            self.assertNotIn("pa\"ss", " ".join(self.command))
+            metadata = json.loads(integrity.metadata_path(final).read_text(encoding="utf-8"))
+            self.assertEqual(metadata["rows_per_table"], {"entrepots": 2, "stocks": 1})
+        self.assertIn("DROP TABLE IF EXISTS `entrepots`;", content)
+        # La colonne calculée `total` est exclue ; `maj` (DEFAULT_GENERATED) est conservée.
+        self.assertIn("INSERT INTO `entrepots` (`id`,`code`,`data`) VALUES (1,'WH1',X'01'),(2,'L\\'Isle',NULL);",
+                      content)
+        self.assertIn("INSERT INTO `stocks` (`id`,`quantite`,`maj`) VALUES (1,12.50,'2026-12-02 10:15:00');", content)
+        self.assertIn("CREATE VIEW `v_stock`", content)
+        self.assertIn("DELIMITER ;;\nCREATE PROCEDURE `maj_stock`() BEGIN SELECT 1; END ;;\nDELIMITER ;", content)
+        self.assertLess(content.index("INSERT INTO `stocks`"), content.index("CREATE TRIGGER"))
+        self.assertNotIn("CREATE DATABASE", content)
+        self.assertNotIn(self.SECRET, content)
+        self.assertTrue(connection.transaction["consistent_snapshot"])
+        self.assertTrue(connection.transaction["readonly"])
+        self.assertIn("SET SESSION time_zone = '+00:00'", connection.queries)
+        self.assertTrue(connection.closed)
 
-    def test_failed_dump_leaves_no_file(self):
+    def test_unreadable_object_is_warning(self):
+        connection = FakeDumpConnection()
+        connection.failures["SHOW CREATE VIEW `v_stock`"] = "SHOW VIEW command denied"
         with tempfile.TemporaryDirectory() as directory:
-            check = self.run_dump(directory, "partiel", returncode=2)
+            check = self.run_dump(directory, connection)
+            self.assertEqual(check.status, "WARNING")
+            self.assertIn("v_stock", " ".join(check.details["skipped"]))
+            self.assertEqual(integrity.verify_file(Path(check.details["file"])).status, "OK")
+
+    def test_row_count_mismatch_is_critical(self):
+        connection = FakeDumpConnection()
+        connection.counts["stocks"] = 5
+        with tempfile.TemporaryDirectory() as directory:
+            check = self.run_dump(directory, connection)
+            self.assertEqual(check.status, "CRITICAL")
+            self.assertEqual(check.details["expected_rows"], 5)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_mysql_error_midway_leaves_no_file(self):
+        connection = FakeDumpConnection()
+        connection.failures["SELECT `id`,`quantite`,`maj` FROM `stocks`"] = "Lost connection"
+        with tempfile.TemporaryDirectory() as directory:
+            check = self.run_dump(directory, connection)
             self.assertEqual(check.status, "CRITICAL")
             self.assertEqual(list(Path(directory).iterdir()), [])
-            self.assertFalse(self.defaults_path.exists())
+        self.assertTrue(connection.closed)
 
-    def test_incomplete_dump_is_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            check = self.run_dump(directory, "CREATE TABLE t (id int);\n")
+    def test_timeout_leaves_no_file(self):
+        fake_time = mock.Mock()
+        fake_time.monotonic.side_effect = itertools.count(0, 10)
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(dump, "time", fake_time):
+            check = self.run_dump(directory, FakeDumpConnection(), dump_timeout=5)
             self.assertEqual(check.status, "CRITICAL")
+            self.assertIn("interrompue", check.message)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
-    def test_missing_executable(self):
+    def test_connection_failure_is_critical(self):
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.dict(os.environ, {PASSWORD_ENV: "x"}), \
-                mock.patch.object(dump.shutil, "which", return_value=None):
-            self.assertEqual(dump.run_dump(make_settings(directory)).status, "UNKNOWN")
+                mock.patch.object(dump, "connect", side_effect=mysql.connector.Error("Connection refused")):
+            check = dump.run_dump(make_settings(directory))
+            self.assertEqual(check.status, "CRITICAL")
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
 
 class FakeCursor:

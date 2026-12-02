@@ -87,7 +87,6 @@ _OVERRIDES = {
     "password_env": str,
     "database": str,
     "output_dir": str,
-    "mysqldump": str,
     "tls": bool,
     "allow_insecure": bool,
     "ca_file": str,
@@ -104,7 +103,6 @@ class BackupSettings:
     password_env: str
     database: str
     output_dir: Path
-    mysqldump: str = "mysqldump"
     tls: bool = False
     ca_file: str | None = None
     timeout: float = 5.0
@@ -192,7 +190,6 @@ def settings_from_config(config: dict[str, Any]) -> BackupSettings:
         password_env=password_env,
         database=database,
         output_dir=Path(_non_empty(data, "output_dir", "backups")),
-        mysqldump=_non_empty(data, "mysqldump", "mysqldump"),
         tls=tls,
         ca_file=ca_file,
         timeout=timeout(config),
