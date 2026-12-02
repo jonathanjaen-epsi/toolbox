@@ -2,6 +2,7 @@ import csv
 import itertools
 import json
 import os
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from unittest import mock
 import mysql.connector
 
 from ntl_backup import dump, export_csv, integrity
-from ntl_backup.config import BackupSettings, ConfigError, settings_from_config
+from ntl_backup.config import EMBEDDED_CA, BackupSettings, ConfigError, settings_from_config
 from ntl_backup.results import report
 
 PASSWORD_ENV = "NTL_TEST_BACKUP_PASSWORD"
@@ -56,10 +57,44 @@ class ConfigTests(unittest.TestCase):
                 settings_from_config(BASE_CONFIG)
 
     def test_unverified_tls_requires_explicit_opt_in(self):
-        config = {"backup": dict(BASE_CONFIG["backup"], allow_insecure=False)}
+        config = {"backup": dict(BASE_CONFIG["backup"], tls=False, allow_insecure=False)}
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(ConfigError):
                 settings_from_config(config)
+
+    def test_tls_is_enabled_by_default(self):
+        minimal = {key: value for key, value in BASE_CONFIG["backup"].items() if key != "allow_insecure"}
+        with mock.patch.dict(os.environ, {}, clear=True):
+            settings = settings_from_config({"backup": minimal})
+        self.assertTrue(settings.tls)
+        self.assertEqual(Path(settings.ca_file), EMBEDDED_CA)
+
+    def test_insecure_mode_must_be_explicit(self):
+        config = {"backup": dict(BASE_CONFIG["backup"], tls=False, allow_insecure=True)}
+        with mock.patch.dict(os.environ, {}, clear=True):
+            settings = settings_from_config(config)
+        self.assertFalse(settings.tls)
+        self.assertIsNone(settings.ca_file)
+
+    def test_tls_uses_embedded_ca_by_default(self):
+        config = {"backup": dict(BASE_CONFIG["backup"], tls=True)}
+        with mock.patch.dict(os.environ, {}, clear=True):
+            settings = settings_from_config(config)
+        self.assertEqual(Path(settings.ca_file), EMBEDDED_CA)
+
+    def test_explicit_ca_file_overrides_embedded_ca(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca = Path(directory) / "autre-ca.pem"
+            ca.write_text("x", encoding="utf-8")
+            config = {"backup": dict(BASE_CONFIG["backup"], tls=True, ca_file=str(ca))}
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(settings_from_config(config).ca_file, str(ca))
+
+    def test_embedded_ca_is_a_public_certificate(self):
+        content = EMBEDDED_CA.read_text(encoding="ascii")
+        self.assertTrue(content.startswith("-----BEGIN CERTIFICATE-----"))
+        self.assertNotIn("PRIVATE KEY", content)          # la clé de la CA ne doit jamais être livrée
+        ssl.create_default_context(cafile=str(EMBEDDED_CA))   # lève une erreur si le certificat est illisible
 
     def test_invalid_database_name(self):
         config = {"backup": dict(BASE_CONFIG["backup"], database="wms;DROP")}

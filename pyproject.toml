@@ -22,3 +22,6 @@ ntl-backup = "ntl_backup.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["ntl_diagnostic*", "ntl_backup*"]
+
+[tool.setuptools.package-data]
+ntl_backup = ["certs/*.pem"]

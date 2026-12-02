@@ -34,15 +34,9 @@
     "known_hosts": "/home/clienttoolbox/.ssh/known_hosts"
   },
   "backup": {
-    "host": "localhost",
-    "port": 3306,
+    "host": "192.168.10.21",
     "user": "ntl_backup",
     "password_env": "NTL_BACKUP_PASSWORD",
-    "database": "wms_test",
-    "output_dir": "backups",
-    "dump_timeout": 3600,
-    "csv_delimiter": ";",
-    "tls": false,
-    "allow_insecure": true
+    "database": "wms_test"
   }
 }

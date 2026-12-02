@@ -74,6 +74,9 @@ def existing_file(data: dict[str, Any], name: str) -> str:
 
 
 ENV_PREFIX = "NTL_BACKUP_"
+# CA publique du labo, livrée avec le module (et donc avec l'exécutable) : aucun fichier à copier sur les postes.
+# En production, la CA de l'entreprise serait déployée par GPO ; « ca_file » permet d'en désigner une autre.
+EMBEDDED_CA = Path(__file__).with_name("certs") / "ca.pem"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_$]{1,64}")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TRUE = {"1", "true", "yes", "oui", "on"}
@@ -103,7 +106,7 @@ class BackupSettings:
     password_env: str
     database: str
     output_dir: Path
-    tls: bool = False
+    tls: bool = True
     ca_file: str | None = None
     timeout: float = 5.0
     dump_timeout: float = 3600.0
@@ -140,8 +143,8 @@ def apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _flag(data: dict[str, Any], name: str) -> bool:
-    value = data.get(name, False)
+def _flag(data: dict[str, Any], name: str, default: bool = False) -> bool:
+    value = data.get(name, default)
     if not isinstance(value, bool):
         raise ConfigError(f"Paramètre {name} : booléen attendu")
     return value
@@ -172,10 +175,15 @@ def settings_from_config(config: dict[str, Any]) -> BackupSettings:
     if not _ENV_NAME.fullmatch(password_env):
         raise ConfigError("Nom de variable d'environnement invalide")
 
-    tls = _flag(data, "tls")
+    # Sécurisé par défaut : TLS vérifié sauf si "tls": false ET "allow_insecure": true sont écrits explicitement.
+    tls = _flag(data, "tls", default=True)
     ca_file = None
-    if tls:
+    if tls and data.get("ca_file"):
         ca_file = existing_file(data, "ca_file")
+    elif tls:
+        if not EMBEDDED_CA.is_file():
+            raise ConfigError("CA intégrée introuvable : renseigner ca_file")
+        ca_file = str(EMBEDDED_CA)
     elif not _flag(data, "allow_insecure"):
         raise ConfigError('TLS non vérifié : définir explicitement "allow_insecure": true (laboratoire ou hôte local)')
 
