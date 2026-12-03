@@ -412,6 +412,17 @@ class IndependenceTests(unittest.TestCase):
         payload = report([Check("a", "s", "OK", "ok"), Check("b", "s", "WARNING", "w")])
         self.assertEqual((payload["status"], payload["exit_code"], payload["module"]), ("WARNING", 1, "backup"))
 
+    def test_text_output_does_not_repeat_status(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from ntl_backup.cli import emit
+        from ntl_backup.results import Check
+        output = StringIO()
+        with redirect_stdout(output):
+            code = emit([Check("cible", "sauvegarde-sql", "OK", "Sauvegarde créée")], None, "text", None)
+        self.assertEqual(output.getvalue().strip(), "OK - sauvegarde-sql (cible) : Sauvegarde créée")
+        self.assertEqual(code, 0)
+
     def test_module_imports_without_other_modules(self):
         code = (
             "import sys; sys.modules['ntl_diagnostic'] = None\n"

@@ -102,8 +102,14 @@ def emit(checks: list[Check], settings: BackupSettings | None, output_format: st
     if output_format == "json":
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        items = [f"{c.status} {c.service} ({c.target}): {c.message}" for c in checks]
-        print(f"{payload['status']} - " + "; ".join(items).replace("\n", " ").replace("\r", " "))
+        if len(checks) == 1:
+            check = checks[0]
+            line = f"{check.status} - {check.service} ({check.target}) : {check.message}"
+        else:
+            # Plusieurs résultats : statut global d'abord, puis le détail de chacun.
+            items = [f"{c.status} {c.service} ({c.target}) : {c.message}" for c in checks]
+            line = f"{payload['status']} - " + "; ".join(items)
+        print(line.replace("\n", " ").replace("\r", " "))
     return payload["exit_code"]
 
 
