@@ -73,62 +73,77 @@ def send_to_zabbix(items: list[dict[str, str]], server: str, port: int = 10051,
     result = {"success": False, "processed": 0, "failed": 0, "spent_time": 0, "error": ""}
     
     try:
+        import tempfile
+        
         zabbix_path = Path("/usr/bin/zabbix_sender")
         if not zabbix_path.exists():
             raise ZabbixError("zabbix_sender not found at /usr/bin/zabbix_sender")
         
-        # Construire la commande zabbix_sender
-        cmd = [str(zabbix_path), "-z", server, "-p", str(port), "-T"]
-        if timeout:
-            cmd.extend(["-t", str(timeout)])
+        # Créer un fichier temporaire avec le format correct pour zabbix_sender
+        # Format : <host> <key> <value>
+        with tempfile.NamedTemporaryFile(mode='w', delete=False, suffix='.txt') as f:
+            temp_file = f.name
+            for item in items:
+                # La valeur JSON doit être écrite directement sans guillemets additionnels
+                # zabbix_sender parse le reste de la ligne comme la valeur
+                value = item.get("value", "")
+                # Écrire au format : host[TAB]key[TAB]value[NEWLINE]
+                # La valeur peut contenir espaces, caractères spéciaux, JSON, etc.
+                line = f"{item['host']}\t{item['key']}\t{value}\n"
+                f.write(line)
         
-        # Préparer l'entrée JSON pour zabbix_sender
-        input_data = json.dumps({
-            "request": "sender data",
-            "data": items
-        })
+        try:
+            # Construire la commande zabbix_sender
+            cmd = [str(zabbix_path), "-z", server, "-p", str(port), "-i", temp_file]
+            if timeout:
+                cmd.extend(["-t", str(timeout)])
+            
+            # Exécuter zabbix_sender
+            process = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout + 5
+            )
+            
+            if verbose or process.returncode != 0:
+                if process.stdout:
+                    print(f"Zabbix output: {process.stdout}")
+                if process.stderr:
+                    print(f"Zabbix error: {process.stderr}")
+            
+            # Parser la sortie de zabbix_sender
+            output = process.stdout + process.stderr
+            result["success"] = process.returncode == 0
+            
+            # Extraire les informations de la sortie
+            for line in output.split("\n"):
+                if "Processed:" in line:
+                    try:
+                        result["processed"] = int(line.split()[-1])
+                    except (ValueError, IndexError):
+                        pass
+                elif "Failed:" in line:
+                    try:
+                        result["failed"] = int(line.split()[-1])
+                    except (ValueError, IndexError):
+                        pass
+                elif "Spent time:" in line:
+                    try:
+                        result["spent_time"] = float(line.split()[-2])
+                    except (ValueError, IndexError):
+                        pass
+            
+            if process.returncode != 0:
+                result["error"] = output.strip() if output else "Unknown error"
+            
+            return result
         
-        # Exécuter zabbix_sender
-        process = subprocess.run(
-            cmd,
-            input=input_data,
-            capture_output=True,
-            text=True,
-            timeout=timeout + 5
-        )
-        
-        if verbose or process.returncode != 0:
-            if process.stdout:
-                print(f"Zabbix output: {process.stdout}")
-            if process.stderr:
-                print(f"Zabbix error: {process.stderr}")
-        
-        # Parser la sortie de zabbix_sender
-        output = process.stdout + process.stderr
-        result["success"] = process.returncode == 0
-        
-        # Extraire les informations de la sortie
-        for line in output.split("\n"):
-            if "Processed:" in line:
-                try:
-                    result["processed"] = int(line.split()[-1])
-                except (ValueError, IndexError):
-                    pass
-            elif "Failed:" in line:
-                try:
-                    result["failed"] = int(line.split()[-1])
-                except (ValueError, IndexError):
-                    pass
-            elif "Spent time:" in line:
-                try:
-                    result["spent_time"] = float(line.split()[-2])
-                except (ValueError, IndexError):
-                    pass
-        
-        if process.returncode != 0:
-            result["error"] = output.strip() if output else "Unknown error"
-        
-        return result
+        finally:
+            # Nettoyer le fichier temporaire
+            import os
+            if os.path.exists(temp_file):
+                os.unlink(temp_file)
     
     except subprocess.TimeoutExpired as exc:
         result["error"] = f"zabbix_sender timeout: {exc}"

@@ -32,5 +32,13 @@
     "user": "diagnostic",
     "key_file": "/home/clienttoolbox/.ssh/id_ed25519",
     "known_hosts": "/home/clienttoolbox/.ssh/known_hosts"
+  },
+  "zabbix": {
+    "enabled": true,
+    "server": "192.168.10.105",
+    "port": 10051,
+    "hostname": "ntl-toolbox",
+    "timeout": 5,
+    "verbose": true
   }
 }
