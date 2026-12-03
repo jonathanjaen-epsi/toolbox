@@ -19,9 +19,10 @@ dependencies = [
 [project.scripts]
 ntl-diagnostic = "ntl_diagnostic.cli:main"
 ntl-backup = "ntl_backup.cli:main"
+ntl-toolbox = "ntl_toolbox.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["ntl_diagnostic*", "ntl_backup*"]
+include = ["ntl_toolbox*", "ntl_diagnostic*", "ntl_backup*"]
 
 [tool.setuptools.package-data]
 ntl_backup = ["certs/*.pem"]
